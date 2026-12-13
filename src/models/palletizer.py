@@ -212,6 +212,16 @@ class Palletizer(Generic, EasyResource):  # noqa: F405  (Generic comes from the 
         if verb == "pack":
             return {"slot": await self.pack()}
 
+        # autopack: place while there is room, swap full trays.
+        if verb == "autopack":
+            max_boxes_to_pack = command.get("max_boxes_to_pack")
+            if max_boxes_to_pack is not None:
+                try:
+                    max_boxes_to_pack = int(max_boxes_to_pack)
+                except (TypeError, ValueError):
+                    return {"error": "max_boxes_to_pack must be a number"}
+            return await self.autopack(max_boxes_to_pack)
+
 
         # clear: empty the pallet, the scene, and the progress.
         if verb == "clear":
@@ -302,15 +312,15 @@ class Palletizer(Generic, EasyResource):  # noqa: F405  (Generic comes from the 
             x, y, minimum_height_to_clear_stack)
         pose_at_slot_facing_down = down_pose(x, y, z_tip)
 
-        # TODO 1: move to safe_pose_facing_down_above_stack,
+        # 1: move to safe_pose_facing_down_above_stack,
         # telling the planner a box is held.
         await self.move_gripper(safe_pose_facing_down_above_stack, self.obstacles(held = True))
 
-        # TODO 2: move to pose_at_slot_facing_down,
+        # 2: move to pose_at_slot_facing_down,
         # passing no obstacles.
         await self.move_gripper(pose_at_slot_facing_down)
 
-        # TODO 3: release the vacuum.
+        # 3: release the vacuum.
         await self.gripper.open()
 
         # Record and draw the box at its CENTER: the tip pose
@@ -324,12 +334,12 @@ class Palletizer(Generic, EasyResource):  # noqa: F405  (Generic comes from the 
 
     async def pack(self):
         """Pack the whole pallet, answer with the count."""
-        # TODO 1: remove the boxes from the last run, from
+        # remove the boxes from the last run, from
         # both the 3D scene and the self.placed record.
         await self.clear_boxes()
         self.placed = []
 
-        # TODO 2: with a for loop, call place() once for every
+        # with a for loop, call place() once for every
         # slot in the pattern.
         for i in range(self.columns * self.rows * self.layers):
             await self.place()
@@ -337,6 +347,30 @@ class Palletizer(Generic, EasyResource):  # noqa: F405  (Generic comes from the 
 
         # Report the count, the answer a caller reads.
         return len(self.placed)
+
+    async def autopack(self, max_boxes_to_pack=None):
+        """The loop: place while there is room, swap a full tray, stop at
+        max_boxes_to_pack."""
+        boxes_per_pallet = self.columns * self.rows * self.layers
+
+        if max_boxes_to_pack is None:
+            max_boxes_to_pack = boxes_per_pallet
+
+        placed = 0
+        while placed < max_boxes_to_pack:
+            # 1: if there is no room, swap the tray and `continue`.
+            if not await self.pallet_has_room():
+                await self.swap_tray()
+                continue
+
+            # 2: otherwise place one box.
+            await self.place()
+
+            placed += 1
+
+        result = {"Number Packed": placed, "Max Boxes": max_boxes_to_pack}
+        self.logger.info(f"autopack: {result}")
+        return result
 
     # --------------------------------------------------------------- motion
 
